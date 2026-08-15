@@ -1,0 +1,32 @@
+using System.Text;
+using HelpFlow.Application;
+using HelpFlow.Domain;
+using HelpFlow.Infrastructure;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+namespace HelpFlow.Api;
+[ApiController,Authorize,Route("api/tickets")]
+public class TicketsController(HelpFlowDbContext db,ITicketService service,ISlaService sla,IWebHostEnvironment env):ControllerBase {
+    [HttpGet]
+    public async Task<IActionResult> List([FromQuery]string? search,[FromQuery]TicketStatus? status,[FromQuery]TicketPriority? priority,[FromQuery]int? categoryId,[FromQuery]int page=1,[FromQuery]int size=20,[FromQuery]string sort="updated"){
+        page=Math.Max(1,page);size=Math.Clamp(size,1,100);var q=db.Tickets.AsNoTracking().Include(x=>x.Category).Include(x=>x.Requester).Include(x=>x.Technician).AsQueryable();var role=User.UserRole();if(role==UserRole.Requester.ToString())q=q.Where(x=>x.RequesterId==User.UserId());else if(role==UserRole.Technician.ToString())q=q.Where(x=>x.TechnicianId==User.UserId()||x.TechnicianId==null);if(!string.IsNullOrWhiteSpace(search))q=q.Where(x=>x.PublicNumber.Contains(search)||x.Title.Contains(search)||x.Description.Contains(search));if(status.HasValue)q=q.Where(x=>x.Status==status);if(priority.HasValue)q=q.Where(x=>x.Priority==priority);if(categoryId.HasValue)q=q.Where(x=>x.CategoryId==categoryId);var total=await q.CountAsync();q=sort switch{"created"=>q.OrderByDescending(x=>x.CreatedAt),"priority"=>q.OrderByDescending(x=>x.Priority),"due"=>q.OrderBy(x=>x.DueAt),_=>q.OrderByDescending(x=>x.UpdatedAt)};var items=await q.Skip((page-1)*size).Take(size).ToListAsync();return Ok(new{items=items.Select(Summary),total,page,size,pages=(int)Math.Ceiling(total/(double)size)});
+    }
+    [HttpGet("{id:int}")]
+    public async Task<IActionResult> Get(int id){var t=await QueryFull().FirstOrDefaultAsync(x=>x.Id==id)??throw new KeyNotFoundException("Chamado não encontrado.");EnsureView(t);var staff=User.UserRole()!=UserRole.Requester.ToString();return Ok(new{ticket=Summary(t),t.Description,comments=t.Comments.Where(x=>staff||!x.Internal).OrderBy(x=>x.CreatedAt).Select(x=>new{x.Id,x.Content,x.Internal,x.CreatedAt,author=new{x.Author.Id,x.Author.Name,x.Author.Role}}),history=t.History.OrderByDescending(x=>x.CreatedAt).Select(x=>new{x.Id,x.Field,x.OldValue,x.NewValue,x.CreatedAt,actor=x.Actor.Name}),attachments=t.Attachments.Select(x=>new{x.Id,x.OriginalName,x.ContentType,x.Size,x.CreatedAt,url=$"/uploads/{x.StoredName}"})});}
+    [HttpPost]
+    public async Task<IActionResult> Create(CreateTicketRequest input){if(User.UserRole()!=UserRole.Requester.ToString())return Forbid();var t=await service.Create(input,User.UserId());return CreatedAtAction(nameof(Get),new{id=t.Id},Summary(t));}
+    [Authorize(Roles="Technician,Administrator"),HttpPatch("{id:int}")] public async Task<IActionResult> Update(int id,UpdateTicketRequest input)=>Ok(Summary(await service.Update(id,input,User.UserId())));
+    [HttpPost("{id:int}/comments")]
+    public async Task<IActionResult> Comment(int id,CommentRequest input){var t=await db.Tickets.FindAsync(id)??throw new KeyNotFoundException();EnsureView(t);var staff=User.UserRole()!=UserRole.Requester.ToString();var c=await service.Comment(id,input,User.UserId(),staff);return StatusCode(201,new{c.Id,c.Content,c.Internal,c.CreatedAt});}
+    [HttpPost("{id:int}/reopen")] public async Task<IActionResult> Reopen(int id)=>Ok(Summary(await service.Reopen(id,User.UserId())));
+    [HttpPost("{id:int}/rating")] public async Task<IActionResult> Rate(int id,RatingRequest input)=>Ok(Summary(await service.Rate(id,input,User.UserId())));
+    [HttpPost("{id:int}/attachments"),RequestSizeLimit(5_500_000)]
+    public async Task<IActionResult> Attachment(int id,IFormFile file){var t=await db.Tickets.FindAsync(id)??throw new KeyNotFoundException();EnsureView(t);if(file.Length==0||file.Length>5_000_000)return BadRequest(new{message="O arquivo deve ter até 5 MB."});var allowed=new[]{"image/png","image/jpeg","application/pdf","text/plain"};if(!allowed.Contains(file.ContentType))return BadRequest(new{message="Formato permitido: PNG, JPG, PDF ou TXT."});var folder=Path.Combine(env.ContentRootPath,"uploads");Directory.CreateDirectory(folder);var stored=$"{Guid.NewGuid():N}{Path.GetExtension(file.FileName).ToLowerInvariant()}";await using(var stream=System.IO.File.Create(Path.Combine(folder,stored)))await file.CopyToAsync(stream);var a=new TicketAttachment{TicketId=id,OriginalName=Path.GetFileName(file.FileName),StoredName=stored,ContentType=file.ContentType,Size=file.Length,UploadedById=User.UserId()};db.Attachments.Add(a);await db.SaveChangesAsync();return StatusCode(201,new{a.Id,a.OriginalName,a.Size,url=$"/uploads/{stored}"});}
+    [Authorize(Roles="Administrator"),HttpGet("report.csv")]
+    public async Task<IActionResult> Report(){var rows=await db.Tickets.Include(x=>x.Category).Include(x=>x.Requester).Include(x=>x.Technician).OrderByDescending(x=>x.CreatedAt).ToListAsync();var s=new StringBuilder("Numero;Titulo;Categoria;Prioridade;Status;Solicitante;Tecnico;CriadoEm;Prazo;Avaliacao\n");foreach(var t in rows)s.AppendLine(string.Join(';',new[]{t.PublicNumber,Esc(t.Title),Esc(t.Category.Name),t.Priority.ToString(),t.Status.ToString(),Esc(t.Requester.Name),Esc(t.Technician?.Name??""),t.CreatedAt.ToString("s"),t.DueAt.ToString("s"),t.Rating?.ToString()??""}));return File(Encoding.UTF8.GetBytes(s.ToString()),"text/csv","helpflow-chamados.csv");}
+    IQueryable<Ticket> QueryFull()=>db.Tickets.AsNoTracking().Include(x=>x.Category).Include(x=>x.Requester).Include(x=>x.Technician).Include(x=>x.Comments).ThenInclude(x=>x.Author).Include(x=>x.History).ThenInclude(x=>x.Actor).Include(x=>x.Attachments);
+    void EnsureView(Ticket t){var role=User.UserRole();if(role==UserRole.Requester.ToString()&&t.RequesterId!=User.UserId())throw new UnauthorizedAccessException();if(role==UserRole.Technician.ToString()&&t.TechnicianId!=null&&t.TechnicianId!=User.UserId())throw new UnauthorizedAccessException();}
+    object Summary(Ticket t)=>new{t.Id,t.PublicNumber,t.Title,t.Priority,t.Status,t.CategoryId,category=t.Category?.Name,t.RequesterId,requester=t.Requester?.Name,t.TechnicianId,technician=t.Technician?.Name,t.CreatedAt,t.UpdatedAt,t.DueAt,t.ResolvedAt,t.ClosedAt,t.Rating,t.RatingComment,slaState=sla.State(t,DateTime.UtcNow).ToString()};
+    static string Esc(string v)=>v.Contains(';')||v.Contains('"')?$"\"{v.Replace("\"","\"\"")}\"":v;
+}

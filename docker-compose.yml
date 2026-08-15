@@ -1,0 +1,42 @@
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-helpflow}
+      MYSQL_USER: ${MYSQL_USER:-helpflow}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-helpflow123}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root123}
+    ports: ["3308:3306"]
+    volumes: ["mysql_data:/var/lib/mysql"]
+    healthcheck:
+      test: ["CMD","mysqladmin","ping","-h","localhost","-uroot","-p${MYSQL_ROOT_PASSWORD:-root123}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  backend:
+    build: ./backend/HelpFlow.Api
+    environment:
+      Database__Provider: MySql
+      ConnectionStrings__MySql: Server=mysql;Port=3306;Database=${MYSQL_DATABASE:-helpflow};User=${MYSQL_USER:-helpflow};Password=${MYSQL_PASSWORD:-helpflow123}
+      Jwt__Secret: ${JWT_SECRET:-HelpFlow-chave-local-segura-com-mais-de-32-caracteres}
+      FrontendUrl: http://localhost:5173
+      ASPNETCORE_URLS: http://+:8080
+    ports: ["8080:8080"]
+    volumes: ["uploads:/app/uploads"]
+    depends_on:
+      mysql: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD","curl","-fsS","http://localhost:8080/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+  frontend:
+    build:
+      context: ./frontend
+      args: {VITE_API_URL: "http://localhost:8080/api"}
+    ports: ["5173:80"]
+    depends_on:
+      backend: {condition: service_healthy}
+volumes:
+  mysql_data:
+  uploads:

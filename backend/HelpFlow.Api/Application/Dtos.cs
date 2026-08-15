@@ -1,0 +1,14 @@
+using HelpFlow.Domain;
+namespace HelpFlow.Application;
+public record LoginRequest(string Email,string Password);
+public record RegisterRequest(string Name,string Email,string Password);
+public record ChangePasswordRequest(string CurrentPassword,string NewPassword);
+public record UpdateProfileRequest(string Name);
+public record CreateTicketRequest(string Title,string Description,int CategoryId,TicketPriority Priority);
+public record UpdateTicketRequest(TicketStatus? Status,TicketPriority? Priority,int? TechnicianId=null,bool ChangeTechnician=false);
+public record CommentRequest(string Content,bool Internal=false);
+public record RatingRequest(int Rating,string? Comment);
+public record CategoryRequest(string Name,string Description,bool Active=true);
+public record TeamRequest(string Name,string Description,bool Active=true);
+public record UserUpdateRequest(UserRole Role,int? TeamId,bool Active);
+public record AuthUser(int Id,string Name,string Email,string Role);

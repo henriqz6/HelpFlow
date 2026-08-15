@@ -1,0 +1,14 @@
+@base = http://localhost:8080/api
+
+### Saúde
+GET {{base}}/health
+
+### Login solicitante
+POST {{base}}/auth/login
+Content-Type: application/json
+
+{"email":"solicitante@demo.com","password":"Help123!"}
+
+### Vagas/chamados do usuário — substitua TOKEN
+GET {{base}}/tickets
+Authorization: Bearer TOKEN

@@ -1,0 +1,12 @@
+**/bin/
+**/obj/
+**/node_modules/
+frontend/dist/
+backend/HelpFlow.Api/helpflow.db
+backend/HelpFlow.Api/uploads/*
+!backend/HelpFlow.Api/uploads/.gitkeep
+.env
+.idea/
+.vs/
+.vscode/
+
